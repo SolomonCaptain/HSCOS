@@ -10,22 +10,55 @@
   # 设置 ISO 的系统主机名
   networking.hostName = "hsc-os";
 
-  # 启用你的仿真计算相关服务
-  systemd.services.sim-scheduler = {
-    description = "Simulation Scheduler";
-    wantedBy = [ "multi-user.target" ];
-    serviceConfig = {
-      ExecStart = "${pkgs.sim-scheduler}/bin/sim-scheduler";
-      Restart = "always";
-    };
+  # 启用 flakes
+  nix.settings.experimental-features = [ "nix-command" "flakes" ];
+  
+  # 配置 flakes 注册表
+  environment.etc."nix/registry.json".text = builtins.toJSON {
+    flakes = [
+      {
+        from = {
+          id = "hsc-pkgs";
+          type = "path";
+          path = ../pkgs;
+        };
+        to = {
+          id = "hsc-pkgs";
+          type = "path";
+          path = ../pkgs;
+        };
+      }
+    ];
   };
 
-  # 添加你的自研软件包到系统
-  environment.systemPackages = with pkgs; [
-    sim-scheduler      # 仿真调度器
-    custom-tcp         # 定制 TCP 协议工具
-    hw-probe           # 硬件探测工具
+  # 添加自定义包到系统
+  nixpkgs.overlays = [
+    (final: prev: {
+      hw-probe = pkgs.callPackage ../pkgs/hw-probe { };
+      # 其他自定义包...
+    })
   ];
+
+  # 系统包
+  environment.systemPackages = with pkgs; [
+    vim
+    wget
+    curl
+    git
+    hw-probe  # 包含自定义 hw-probe
+  ];
+
+  # 自动硬件探测服务
+  systemd.services.hw-probe-auto = {
+    description = "Automatic hardware probe on installation";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "network.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${pkgs.hw-probe}/bin/hw-probe all --file";
+      RemainAfterExit = true;
+    };
+  };
 
   # 3. 确保内核支持你的硬件（根据需要调整）
   boot.kernelPackages = pkgs.linuxPackages_latest;  # 使用最新内核

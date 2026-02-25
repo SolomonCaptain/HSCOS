@@ -1,3 +1,3 @@
-hsc-os/flake.lock
 hsc-os/pkgs/hw-probe/target/
-hsc-os/pkgs/hw-probe/*.lock
+hsc-os/pkgs/hw-probe/result/
+hsc-os/iso/result/

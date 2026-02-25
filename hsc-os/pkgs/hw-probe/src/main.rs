@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 // 声明模块
@@ -36,7 +36,15 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// 探测所有硬件信息
-    All,
+    All {
+        /// 指定输出文件路径（可选），默认为configuration.nix同级目录下的hardware_info.json
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<String>,
+
+        /// 是否输出到文件，默认为false
+        #[arg(short = 'F', long = "file", default_value = "false")]
+        file: bool,
+    },
     /// 探测 CPU 信息
     Cpu,
     /// 探测内存信息
@@ -129,6 +137,68 @@ fn check_permissions() -> Result<bool> {
     Ok(is_root)
 }
 
+// 查找configuration.nix文件的位置
+fn find_config_dir() -> Option<PathBuf> {
+    // 常见的NixOS配置目录
+    let common_paths = vec![
+        PathBuf::from("/etc/nixos"),
+        PathBuf::from("/home/nixos"),
+        PathBuf::from("/home/user"),
+        std::env::current_dir().ok()?,
+    ];
+    
+    for path in common_paths {
+        let config_path = path.join("configuration.nix");
+        if config_path.exists() {
+            return Some(path);
+        }
+    }
+    
+    // 如果找不到，尝试从当前目录向上查找
+    let current_dir = std::env::current_dir().ok()?;
+    let mut dir = current_dir.as_path();
+    
+    // 最多向上查找5层目录
+    for _ in 0..5 {
+        let config_path = dir.join("configuration.nix");
+        if config_path.exists() {
+            return Some(dir.to_path_buf());
+        }
+        
+        // 移动到父目录
+        dir = dir.parent()?;
+    }
+    
+    None
+}
+
+// 获取默认输出文件路径
+fn get_default_output_path() -> PathBuf {
+    // 尝试找到configuration.nix的位置
+    if let Some(config_dir) = find_config_dir() {
+        return config_dir.join("hardware_info.json");
+    }
+    
+    // 如果找不到，使用当前目录
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("/tmp"))
+        .join("hardware_info.json")
+}
+
+// 写入文件
+fn write_to_file(path: &Path, content: &str) -> Result<()> {
+    // 确保目标目录存在
+    if let Some(parent) = path.parent() {
+        if !parent.exists() {
+            fs::create_dir_all(parent).context("无法创建输出目录")?;
+        }
+    }
+    
+    // 写入文件
+    fs::write(path, content).context("无法写入输出文件")?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let _is_root = check_permissions().context("检查权限时出错")?;
@@ -143,8 +213,16 @@ fn main() -> Result<()> {
         accelerators: Vec::new(),
     };
     
+    // 用于存储输出选项
+    let mut output_option: Option<String> = None;
+    let mut file_option: bool = false;
+    
     match cli.command {
-        Commands::All => {
+        Commands::All { file, output } => {
+            // 保存输出选项
+            output_option = output;
+            file_option = file;
+            
             hw_info.system = Some(enumerate_system_info()?);
             hw_info.cpu = Some(enumerate_cpu_info()?);
             hw_info.memory = Some(enumerate_memory_info()?);
@@ -176,8 +254,22 @@ fn main() -> Result<()> {
         }
     }
     
-    // 输出 JSON 格式的硬件信息
-    println!("{}", serde_json::to_string_pretty(&hw_info)?);
+    // 将硬件信息序列化为 JSON
+    let json_output = serde_json::to_string_pretty(&hw_info)?;
+    
+    // 根据用户选择输出到文件或标准输出
+    if file_option || output_option.is_some() {
+        let output_path = if let Some(path) = output_option {
+            PathBuf::from(path)
+        } else {
+            get_default_output_path()
+        };
+        
+        write_to_file(&output_path, &json_output)?;
+        eprintln!("硬件信息已成功写入文件: {}", output_path.display());
+    } else {
+        println!("{}", json_output);
+    }
     
     Ok(())
 }
